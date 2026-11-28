@@ -42,7 +42,12 @@ func main() {
 		log.Fatal("Gagal terhubung ke basis data: ", err)
 	}
 
-	if err := db.AutoMigrate(&model.Barang{}); err != nil {
+	if err := db.AutoMigrate(
+		&model.User{},
+		&model.Kategori{},
+		&model.Barang{},
+		&model.Peminjaman{},
+	); err != nil {
 		log.Fatal("Gagal migrasi: ", err)
 	}
 	seed.Run(db)

@@ -5,17 +5,18 @@ import (
 	"gorm.io/gorm"
 
 	"invilab/internal/handler"
+	"invilab/internal/middleware"
 )
 
 // Setup mendaftarkan semua route API.
-// Urutan middleware penting: pengecekan role ditulis SEBELUM handler,
-// karena Fiber v3 menjalankan handler sesuai urutan penulisan.
 func Setup(app *fiber.App, db *gorm.DB, jwtSecret string) {
 	barang := handler.NewBarangHandler(db)
+	peminjaman := handler.NewPeminjamanHandler(db)
+	auth := handler.NewAuthHandler(db, jwtSecret)
 
 	api := app.Group("/api")
 
-	// Cek status, dipakai untuk memastikan API hidup saat deployment.
+	// Status API.
 	api.Get("/status", func(c fiber.Ctx) error {
 		return c.Status(fiber.StatusOK).JSON(fiber.Map{
 			"success": true,
@@ -23,12 +24,27 @@ func Setup(app *fiber.App, db *gorm.DB, jwtSecret string) {
 		})
 	})
 
-	// Barang: baca boleh semua role, tulis hanya admin.
+	// Autentikasi: endpoint publik.
+	authRoute := api.Group("/auth")
+	authRoute.Post("/register", auth.Register)
+	authRoute.Post("/login", auth.Login)
+	authRoute.Get("/profile", middleware.Auth(jwtSecret), auth.Profile)
+	authRoute.Post("/logout", middleware.Auth(jwtSecret), auth.Logout)
+
+	// Barang: endpoint baca bersifat publik.
 	b := api.Group("/barang")
 	b.Get("/", barang.List)
 	b.Get("/:id", barang.Detail)
-	b.Post("/", barang.Create)
-	b.Put("/:id", barang.Update)
-	b.Delete("/:id", barang.Delete)
 
+	// Barang: mutasi hanya boleh dilakukan admin yang sudah login.
+	b.Post("/", middleware.Auth(jwtSecret), middleware.HanyaAdmin(), barang.Create)
+	b.Put("/:id", middleware.Auth(jwtSecret), middleware.HanyaAdmin(), barang.Update)
+	b.Delete("/:id", middleware.Auth(jwtSecret), middleware.HanyaAdmin(), barang.Delete)
+	// Peminjaman: semua endpoint wajib login.
+	p := api.Group("/peminjaman", middleware.Auth(jwtSecret))
+	p.Get("/", peminjaman.List)
+	p.Get("/:id", peminjaman.Detail)
+	p.Post("/", peminjaman.Create)
+	p.Put("/:id", middleware.HanyaAdmin(), peminjaman.Update)
+	p.Delete("/:id", middleware.HanyaAdmin(), peminjaman.Delete)
 }
