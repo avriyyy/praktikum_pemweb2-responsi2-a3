@@ -8,11 +8,11 @@ autentikasi JWT dengan 2 role (admin dan anggota).
 
 ## Anggota dan Jobdesk
 
-| Anggota | Jobdesk |
-|---------|---------|
-| Apriyudha | fondasi backend + CRUD Barang, termasuk pagination + pencarian di GET /api/barang |
-| Difa' Tamaya Maulidina Adz Dzikro | autentikasi (admin + anggota) + CRUD Peminjaman, termasuk relasi Preload Barang |
-| Afif Nur Rahman | CRUD Kategori + frontend dan integrasi (halaman ketiga resource, integrasi FE-BE) |
+| Anggota | NIM | Jobdesk |
+|---------|-----|---------|
+| Apriyudha | H1H024010 | fondasi backend + CRUD Barang, termasuk pagination + pencarian di GET /api/barang |
+| Difa' Tamaya Maulidina Adz Dzikro | H1H024019 | autentikasi (admin + anggota) + CRUD Peminjaman, termasuk relasi Preload Barang |
+| Afif Nur Rahman | H1H024016 | CRUD Kategori + frontend dan integrasi (halaman ketiga resource, integrasi FE-BE) |
 
 Deployment dan integrasi dibagi bersama setelah jobdesk di atas selesai.
 
