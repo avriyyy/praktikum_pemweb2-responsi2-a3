@@ -47,6 +47,11 @@ type Peminjaman struct {
 	DeletedAt      gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
+type KategoriRequest struct {
+	Nama      string `json:"nama" validate:"required,min=2,max=100"`
+	Deskripsi string `json:"deskripsi" validate:"max=255"`
+}
+
 type BarangRequest struct {
 	KodeBarang string `json:"kode_barang" validate:"required,min=2,max=50"`
 	Nama       string `json:"nama" validate:"required,min=2,max=150"`
