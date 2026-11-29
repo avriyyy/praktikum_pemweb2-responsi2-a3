@@ -14,8 +14,6 @@ autentikasi JWT dengan 2 role (admin dan anggota).
 | Afif Nur Rahman | H1H024016 | CRUD Kategori + frontend dan integrasi (halaman ketiga resource, integrasi FE-BE) |
 | Difa' Tamaya Maulidina Adz Dzikro | H1H024019 | autentikasi (admin + anggota) + CRUD Peminjaman, termasuk relasi Preload Barang |
 
-Deployment dan integrasi dibagi bersama setelah jobdesk di atas selesai.
-
 ## Teknologi
 
 - Backend: Go 1.26, Fiber v3, GORM, MySQL, JWT (golang-jwt), bcrypt
