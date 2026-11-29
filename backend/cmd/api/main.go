@@ -37,14 +37,21 @@ func main() {
 
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&parseTime=True&loc=Local",
 		cfg.DBUser, cfg.DBPassword, cfg.DBHost, cfg.DBPort, cfg.DBName)
+
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
 	if err != nil {
 		log.Fatal("Gagal terhubung ke basis data: ", err)
 	}
 
-	if err := db.AutoMigrate(&model.Kategori{}, &model.Barang{}, &model.Peminjaman{}); err != nil {
+	if err := db.AutoMigrate(
+		&model.User{},
+		&model.Kategori{},
+		&model.Barang{},
+		&model.Peminjaman{},
+	); err != nil {
 		log.Fatal("Gagal migrasi: ", err)
 	}
+
 	seed.Run(db)
 
 	app := fiber.New(fiber.Config{
@@ -59,10 +66,10 @@ func main() {
 			})
 		},
 	})
+
 	app.Use(recover.New())
 	app.Use(logger.New())
 	app.Use(cors.New(cors.Config{
-		// Izinkan juga varian 127.0.0.1 dari origin yang sama.
 		AllowOrigins:     originsCORS(cfg.Frontend),
 		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
