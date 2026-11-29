@@ -32,13 +32,13 @@ func Setup(app *fiber.App, db *gorm.DB, jwtSecret string) {
 	authRoute.Get("/profile", middleware.Auth(jwtSecret), auth.Profile)
 	authRoute.Post("/logout", middleware.Auth(jwtSecret), auth.Logout)
 
-	// Kategori.
-	k := api.Group("/kategori")
+	// Kategori: baca boleh semua role (wajib login), tulis hanya admin.
+	k := api.Group("/kategori", middleware.Auth(jwtSecret))
 	k.Get("/", kategori.List)
 	k.Get("/:id", kategori.Detail)
-	k.Post("/", kategori.Create)
-	k.Put("/:id", kategori.Update)
-	k.Delete("/:id", kategori.Delete)
+	k.Post("/", middleware.HanyaAdmin(), kategori.Create)
+	k.Put("/:id", middleware.HanyaAdmin(), kategori.Update)
+	k.Delete("/:id", middleware.HanyaAdmin(), kategori.Delete)
 
 	// Barang.
 	b := api.Group("/barang")
