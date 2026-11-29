@@ -1,12 +1,18 @@
 package handler
 
 import (
+	"errors"
+	"time"
+
 	"github.com/gofiber/fiber/v3"
 	"gorm.io/gorm"
-	"time"
 
 	"invilab/internal/model"
 )
+
+var errStokTidakTersedia = errors.New("stok barang tidak tersedia")
+var errPeminjamanAktif = errors.New("peminjaman masih aktif")
+var errStatusTidakValid = errors.New("perubahan status tidak valid")
 
 // PeminjamanHandler menangani data peminjaman barang.
 type PeminjamanHandler struct {
@@ -19,7 +25,6 @@ func NewPeminjamanHandler(db *gorm.DB) *PeminjamanHandler {
 }
 
 // List menampilkan daftar peminjaman dengan pagination dan filter status.
-// Admin dapat melihat semua data, anggota hanya data miliknya.
 func (h *PeminjamanHandler) List(c fiber.Ctx) error {
 	page, limit, offset := Pagination(c)
 
@@ -69,11 +74,9 @@ func (h *PeminjamanHandler) List(c fiber.Ctx) error {
 }
 
 // Detail menampilkan detail peminjaman berdasarkan ID.
-// Anggota hanya dapat melihat peminjaman miliknya sendiri.
 func (h *PeminjamanHandler) Detail(c fiber.Ctx) error {
 	id := c.Params("id")
 
-	var peminjaman model.Peminjaman
 	q := h.DB.Preload("Barang")
 
 	role, _ := c.Locals("role").(string)
@@ -92,8 +95,9 @@ func (h *PeminjamanHandler) Detail(c fiber.Ctx) error {
 		q = q.Where("nim = ?", user.NIM)
 	}
 
+	var peminjaman model.Peminjaman
 	if err := q.First(&peminjaman, id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Gagal(c, fiber.StatusNotFound, "Data peminjaman tidak ditemukan.")
 		}
 
@@ -103,7 +107,7 @@ func (h *PeminjamanHandler) Detail(c fiber.Ctx) error {
 	return Sukses(c, fiber.StatusOK, "Detail peminjaman ditemukan.", peminjaman)
 }
 
-// Create menambahkan data peminjaman baru.
+// Create menambahkan data peminjaman dan mengurangi stok barang.
 func (h *PeminjamanHandler) Create(c fiber.Ctx) error {
 	var request struct {
 		BarangID uint `json:"barang_id" validate:"required"`
@@ -127,36 +131,59 @@ func (h *PeminjamanHandler) Create(c fiber.Ctx) error {
 		return Gagal(c, fiber.StatusUnauthorized, "Pengguna tidak ditemukan.")
 	}
 
-	var barang model.Barang
-	if err := h.DB.First(&barang, request.BarangID).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	var peminjaman model.Peminjaman
+
+	err := h.DB.Transaction(func(tx *gorm.DB) error {
+		var barang model.Barang
+
+		if err := tx.First(&barang, request.BarangID).Error; err != nil {
+			return err
+		}
+
+		// Mengurangi stok secara atomik agar stok tidak negatif.
+		result := tx.Model(&model.Barang{}).
+			Where("id = ? AND jumlah > 0", barang.ID).
+			UpdateColumn("jumlah", gorm.Expr("jumlah - 1"))
+
+		if result.Error != nil {
+			return result.Error
+		}
+
+		if result.RowsAffected == 0 {
+			return errStokTidakTersedia
+		}
+
+		peminjaman = model.Peminjaman{
+			BarangID:      barang.ID,
+			NamaPeminjam:  user.Nama,
+			NIM:           user.NIM,
+			TanggalPinjam: time.Now(),
+			Status:        "Dipinjam",
+		}
+
+		if err := tx.Create(&peminjaman).Error; err != nil {
+			return err
+		}
+
+		return tx.Preload("Barang").First(&peminjaman, peminjaman.ID).Error
+	})
+
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Gagal(c, fiber.StatusNotFound, "Barang tidak ditemukan.")
 		}
 
-		return Gagal(c, fiber.StatusInternalServerError, "Gagal mengambil data barang.")
-	}
+		if errors.Is(err, errStokTidakTersedia) {
+			return Gagal(c, fiber.StatusUnprocessableEntity, "Stok barang tidak tersedia.")
+		}
 
-	peminjaman := model.Peminjaman{
-		BarangID:      barang.ID,
-		NamaPeminjam:  user.Nama,
-		NIM:           user.NIM,
-		TanggalPinjam: time.Now(),
-		Status:        "Dipinjam",
-	}
-
-	if err := h.DB.Create(&peminjaman).Error; err != nil {
 		return Gagal(c, fiber.StatusInternalServerError, "Gagal menambahkan peminjaman.")
-	}
-
-	if err := h.DB.Preload("Barang").First(&peminjaman, peminjaman.ID).Error; err != nil {
-		return Gagal(c, fiber.StatusInternalServerError, "Peminjaman berhasil dibuat, tetapi gagal mengambil detail.")
 	}
 
 	return Sukses(c, fiber.StatusCreated, "Peminjaman berhasil ditambahkan.", peminjaman)
 }
 
-// Update mengubah status peminjaman.
-// Anggota hanya dapat mengubah peminjaman miliknya sendiri.
+// Update mengubah status peminjaman dan menambah stok saat barang dikembalikan.
 func (h *PeminjamanHandler) Update(c fiber.Ctx) error {
 	id := c.Params("id")
 
@@ -172,68 +199,110 @@ func (h *PeminjamanHandler) Update(c fiber.Ctx) error {
 		return nil
 	}
 
-	q := h.DB.Model(&model.Peminjaman{})
 	role, _ := c.Locals("role").(string)
 
-	if role == "anggota" {
-		userID, ok := c.Locals("user_id").(uint)
-		if !ok || userID == 0 {
-			return Gagal(c, fiber.StatusUnauthorized, "Identitas pengguna tidak valid.")
+	err := h.DB.Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&model.Peminjaman{})
+
+		if role == "anggota" {
+			userID, ok := c.Locals("user_id").(uint)
+			if !ok || userID == 0 {
+				return gorm.ErrRecordNotFound
+			}
+
+			var user model.User
+			if err := tx.First(&user, userID).Error; err != nil {
+				return err
+			}
+
+			q = q.Where("nim = ?", user.NIM)
 		}
 
-		var user model.User
-		if err := h.DB.First(&user, userID).Error; err != nil {
-			return Gagal(c, fiber.StatusUnauthorized, "Pengguna tidak ditemukan.")
+		var peminjaman model.Peminjaman
+		if err := q.First(&peminjaman, id).Error; err != nil {
+			return err
 		}
 
-		q = q.Where("nim = ?", user.NIM)
-	}
+		// Status hanya boleh berubah dari Dipinjam menjadi Dikembalikan.
+		if peminjaman.Status != "Dipinjam" ||
+			request.Status != "Dikembalikan" {
+			return errStatusTidakValid
+		}
 
-	var peminjaman model.Peminjaman
-	if err := q.First(&peminjaman, id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+		// Stok ditambahkan kembali saat barang dikembalikan.
+		if err := tx.Model(&model.Barang{}).
+			Where("id = ?", peminjaman.BarangID).
+			UpdateColumn("jumlah", gorm.Expr("jumlah + 1")).Error; err != nil {
+			return err
+		}
+
+		tanggalKembali := time.Now()
+
+		result := tx.Model(&model.Peminjaman{}).
+			Where("id = ? AND status = ?", peminjaman.ID, "Dipinjam").
+			Updates(map[string]interface{}{
+				"status":          "Dikembalikan",
+				"tanggal_kembali": tanggalKembali,
+			})
+
+		if result.Error != nil {
+			return result.Error
+		}
+
+		if result.RowsAffected == 0 {
+			return errStatusTidakValid
+		}
+
+		return tx.Preload("Barang").First(&peminjaman, peminjaman.ID).Error
+	})
+
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Gagal(c, fiber.StatusNotFound, "Data peminjaman tidak ditemukan.")
 		}
 
-		return Gagal(c, fiber.StatusInternalServerError, "Gagal mengambil data peminjaman.")
-	}
+		if errors.Is(err, errStatusTidakValid) {
+			return Gagal(c, fiber.StatusUnprocessableEntity, "Status peminjaman tidak dapat diubah.")
+		}
 
-	updates := map[string]interface{}{
-		"status": request.Status,
-	}
-
-	if request.Status == "Dikembalikan" {
-		tanggalKembali := time.Now()
-		updates["tanggal_kembali"] = tanggalKembali
-	} else {
-		updates["tanggal_kembali"] = nil
-	}
-
-	if err := h.DB.Model(&peminjaman).Updates(updates).Error; err != nil {
 		return Gagal(c, fiber.StatusInternalServerError, "Gagal memperbarui peminjaman.")
 	}
 
-	if err := h.DB.Preload("Barang").First(&peminjaman, peminjaman.ID).Error; err != nil {
+	var hasil model.Peminjaman
+	if err := h.DB.Preload("Barang").First(&hasil, id).Error; err != nil {
 		return Gagal(c, fiber.StatusInternalServerError, "Status berhasil diperbarui, tetapi gagal mengambil detail.")
 	}
 
-	return Sukses(c, fiber.StatusOK, "Peminjaman berhasil diperbarui.", peminjaman)
+	return Sukses(c, fiber.StatusOK, "Peminjaman berhasil diperbarui.", hasil)
 }
 
-// Delete menghapus data peminjaman berdasarkan ID.
+// Delete menghapus data peminjaman yang sudah dikembalikan.
 func (h *PeminjamanHandler) Delete(c fiber.Ctx) error {
 	id := c.Params("id")
 
-	var peminjaman model.Peminjaman
-	if err := h.DB.First(&peminjaman, id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	err := h.DB.Transaction(func(tx *gorm.DB) error {
+		var peminjaman model.Peminjaman
+
+		if err := tx.First(&peminjaman, id).Error; err != nil {
+			return err
+		}
+
+		if peminjaman.Status == "Dipinjam" {
+			return errPeminjamanAktif
+		}
+
+		return tx.Delete(&peminjaman).Error
+	})
+
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Gagal(c, fiber.StatusNotFound, "Data peminjaman tidak ditemukan.")
 		}
 
-		return Gagal(c, fiber.StatusInternalServerError, "Gagal mengambil data peminjaman.")
-	}
+		if errors.Is(err, errPeminjamanAktif) {
+			return Gagal(c, fiber.StatusUnprocessableEntity, "Peminjaman aktif tidak dapat dihapus.")
+		}
 
-	if err := h.DB.Delete(&peminjaman).Error; err != nil {
 		return Gagal(c, fiber.StatusInternalServerError, "Gagal menghapus data peminjaman.")
 	}
 
